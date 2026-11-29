@@ -29,6 +29,8 @@ function trayIcon(): Electron.NativeImage {
 function showMainWindow(): void {
   const win = BrowserWindow.getAllWindows()[0]
   if (win) {
+    // show() alone leaves a window minimized to the taskbar in that state
+    if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
   } else {

@@ -6,6 +6,8 @@ import type {
   UpdateInfo,
   UpdaterState
 } from '../../../shared/types'
+import { useFeedback } from '../lib/feedback'
+import { errorText } from '../lib/errors'
 
 /**
  * Full settings dialog: window behaviour (tray, autostart), achievements
@@ -30,6 +32,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   const [updater, setUpdater] = useState<UpdaterState | null>(null)
   const [checking, setChecking] = useState(false)
+  const { toast } = useFeedback()
 
   useEffect(() => {
     void window.api.getGeneralSettings().then(setGeneral)
@@ -40,6 +43,18 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
     void window.api.getUpdaterState().then(setUpdater)
     return window.api.onUpdaterState(setUpdater)
   }, [])
+
+  // Escape closes the modal, matching the feedback dialogs
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
 
   const checkForUpdates = async (): Promise<void> => {
     setChecking(true)
@@ -57,11 +72,43 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
   }
 
   const patchGeneral = async (part: Partial<GeneralSettings>): Promise<void> => {
-    setGeneral(await window.api.setGeneralSettings(part))
+    try {
+      setGeneral(await window.api.setGeneralSettings(part))
+    } catch (e) {
+      toast(`Не удалось сохранить настройку: ${errorText(e)}`, 'error')
+    }
   }
 
   const patchAch = async (part: Partial<AchievementSettings>): Promise<void> => {
-    setAch(await window.api.setAchSettings(part))
+    try {
+      setAch(await window.api.setAchSettings(part))
+    } catch (e) {
+      toast(`Не удалось сохранить настройку: ${errorText(e)}`, 'error')
+    }
+  }
+
+  const saveStoreKey = async (): Promise<void> => {
+    try {
+      const saved = await window.api.storeSetKey(storeKey.trim())
+      setStoreKey(saved)
+      window.dispatchEvent(new Event('vavilon:store-key-changed'))
+      toast(saved ? 'Ключ RAWG сохранён' : 'Ключ RAWG очищен', 'success')
+    } catch (e) {
+      toast(`Не удалось сохранить ключ: ${errorText(e)}`, 'error')
+    }
+  }
+
+  const saveSgdbKey = async (): Promise<void> => {
+    try {
+      const saved = await window.api.storeSetSteamGridDbKey(sgdbKey.trim())
+      setSgdbKey(saved)
+      toast(
+        saved ? 'Ключ SteamGridDB сохранён' : 'Свой ключ убран — используется встроенный',
+        'success'
+      )
+    } catch (e) {
+      toast(`Не удалось сохранить ключ: ${errorText(e)}`, 'error')
+    }
   }
 
   return createPortal(
@@ -69,6 +116,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
       <div className="dialog dialog-wide settings" onClick={(e) => e.stopPropagation()}>
         <div className="dialog-head">
           <h3>⚙ Настройки</h3>
+          <button className="icon-btn" title="Закрыть (Esc)" onClick={onClose}>
+            ✕
+          </button>
         </div>
 
         {general && (
@@ -146,6 +196,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
                 value={ach.pollIntervalMs}
                 onChange={(e) => void patchAch({ pollIntervalMs: Number(e.target.value) })}
               >
+                {/* a hand-edited/older value is kept visible instead of a blank select */}
+                {!POLL_CHOICES.some((c) => c.value === ach.pollIntervalMs) && (
+                  <option value={ach.pollIntervalMs}>
+                    {Math.round(ach.pollIntervalMs / 1000)} с
+                  </option>
+                )}
                 {POLL_CHOICES.map((c) => (
                   <option key={c.value} value={c.value}>
                     {c.label}
@@ -175,7 +231,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
             </button>
             <button
               className="btn btn-primary"
-              onClick={() => void window.api.storeSetKey(storeKey.trim())}
+              onClick={() => void saveStoreKey()}
             >
               Сохранить ключ
             </button>
@@ -201,7 +257,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }): React.JSX.
             </button>
             <button
               className="btn btn-primary"
-              onClick={() => void window.api.storeSetSteamGridDbKey(sgdbKey.trim())}
+              onClick={() => void saveSgdbKey()}
             >
               Сохранить ключ
             </button>

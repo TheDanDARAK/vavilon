@@ -11,7 +11,13 @@ import { useFeedback } from '../lib/feedback'
  */
 
 function coverFor(game: Game): string | undefined {
-  return (game.coverPath ? mediaUrl(game.coverPath) : undefined) ?? game.metadata?.coverUrl
+  // a 404 on the 600x900 capsule falls back to the wide header/hero
+  return (
+    (game.coverPath ? mediaUrl(game.coverPath) : undefined) ??
+    game.metadata?.coverUrl ??
+    game.metadata?.headerUrl ??
+    game.metadata?.heroUrl
+  )
 }
 
 function initials(name: string): string {
@@ -28,11 +34,32 @@ export function BigPicture(): React.JSX.Element {
   const [running, setRunning] = useState<Record<string, boolean>>({})
   const [columns, setColumns] = useState(4)
   const gridRef = useRef<HTMLDivElement>(null)
+  /** True while a confirm dialog is open, so input can't leak to the grid */
+  const busyRef = useRef(false)
+  /** The running-state snapshot is queried once; live events keep it fresh. */
+  const syncedRunning = useRef(false)
   const { confirm, toast } = useFeedback()
 
   const refresh = useCallback(async (): Promise<void> => {
-    const list = await window.api.getGames()
-    setGames([...list].sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0)))
+    try {
+      const list = await window.api.getGames()
+      const sorted = [...list].sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))
+      setGames(sorted)
+      // pull the current state once: a game started before Big Picture opened
+      // (or before a launcher restart) must still show its "запущена" badge
+      if (!syncedRunning.current) {
+        syncedRunning.current = true
+        const states: Record<string, boolean> = {}
+        await Promise.all(
+          sorted.map(async (game) => {
+            states[game.id] = await window.api.isRunning(game.id)
+          })
+        )
+        setRunning((prev) => ({ ...states, ...prev }))
+      }
+    } catch {
+      // a transient IPC error must not break the gamepad shell
+    }
   }, [])
 
   useEffect(() => {
@@ -47,42 +74,61 @@ export function BigPicture(): React.JSX.Element {
     }
   }, [refresh])
 
-  // columns drive left/right vs up/down navigation
+  // columns drive left/right vs up/down navigation; read the real grid track
+  // count from CSS instead of guessing it from the width (the two used to
+  // disagree, so Down/Up jumped to the wrong tile)
   useEffect(() => {
     const compute = (): void => {
-      const width = gridRef.current?.clientWidth ?? window.innerWidth
-      setColumns(Math.max(3, Math.min(6, Math.floor(width / 240))))
+      const grid = gridRef.current
+      if (!grid) return
+      const tracks = getComputedStyle(grid).gridTemplateColumns
+      const count = tracks && tracks !== 'none' ? tracks.trim().split(/\s+/).length : 1
+      setColumns(Math.max(1, count))
     }
     compute()
     window.addEventListener('resize', compute)
     return () => window.removeEventListener('resize', compute)
-  }, [])
+  }, [games.length])
 
   const clamp = useCallback(
     (next: number): number => Math.min(Math.max(0, games.length - 1), Math.max(0, next)),
     [games.length]
   )
 
-  const move = useCallback((delta: number): void => setIndex((i) => clamp(i + delta)), [clamp])
+  const move = useCallback(
+    (delta: number): void => {
+      if (busyRef.current) return
+      setIndex((i) => clamp(i + delta))
+    },
+    [clamp]
+  )
 
   const launch = useCallback(async (): Promise<void> => {
+    if (busyRef.current) return
     const game = games[index]
     if (!game || running[game.id]) return
-    await window.api.launchGame(game.id)
-  }, [games, index, running])
+    const started = await window.api.launchGame(game.id)
+    if (!started) toast(`Не удалось запустить: ${game.name}`, 'error')
+  }, [games, index, running, toast])
 
   const leaveOrStop = useCallback(async (): Promise<void> => {
+    if (busyRef.current) return
     const game = games[index]
     if (game && running[game.id]) {
       await window.api.stopGame(game.id)
       return
     }
-    const ok = await confirm({
-      title: 'Выйти из Big Picture?',
-      message: 'Вернуться в обычное окно лаунчера.',
-      confirmLabel: 'Выйти'
-    })
-    if (ok) await window.api.exitBigPicture()
+    busyRef.current = true
+    try {
+      const ok = await confirm({
+        title: 'Выйти из Big Picture?',
+        message: 'Вернуться в обычное окно лаунчера.',
+        confirmLabel: 'Выйти'
+      })
+      if (ok) await window.api.exitBigPicture()
+    } finally {
+      busyRef.current = false
+    }
   }, [games, index, running, confirm])
 
   useGamepad({
@@ -107,7 +153,7 @@ export function BigPicture(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [move, columns, launch, leaveOrStop])
 
   // keep the selected tile visible while navigating
   useEffect(() => {
@@ -152,9 +198,9 @@ export function BigPicture(): React.JSX.Element {
                 onClick={() => {
                   setIndex(i)
                   if (running[game.id]) return
-                  void window.api.launchGame(game.id).then(() =>
-                    toast(`Запуск: ${game.name}`, 'success')
-                  )
+                  void window.api.launchGame(game.id).then((started) => {
+                    if (!started) toast(`Не удалось запустить: ${game.name}`, 'error')
+                  })
                 }}
               >
                 <div className="bp-cover">

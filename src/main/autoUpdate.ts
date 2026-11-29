@@ -1,10 +1,12 @@
 import { app, BrowserWindow, ipcMain, net, shell } from 'electron'
 import { createWriteStream } from 'fs'
+import { once } from 'events'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { rm } from 'fs/promises'
 import electronUpdater, { type AppUpdater, type UpdateInfo as UpdaterFeedInfo } from 'electron-updater'
 import type { UpdaterState } from '../shared/types'
+import { isNewerVersion } from '../shared/version'
 import { loadSettings } from './saves/saveSettings'
 
 /**
@@ -155,24 +157,39 @@ async function downloadManually(): Promise<void> {
   const total = Number(res.headers.get('content-length')) || asset.size || 0
   let transferred = 0
   const out = createWriteStream(dest)
-  const startedAt = Date.now()
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-    transferred += chunk.length
-    out.write(chunk)
-    if (total > 0) {
-      const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000)
-      patch({
-        phase: 'downloading',
-        transferred,
-        total,
-        percent: Math.round((transferred / total) * 1000) / 10,
-        bytesPerSecond: Math.round(transferred / elapsed)
-      })
-    }
-  }
-  await new Promise<void>((resolve, reject) => {
-    out.end((err?: Error | null) => (err ? reject(err) : resolve()))
+  // without an 'error' listener a disk-full / permission error would crash the
+  // main process with an uncaught exception
+  let writeError: Error | null = null
+  out.on('error', (err) => {
+    writeError = err
   })
+  const startedAt = Date.now()
+  try {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      if (writeError) throw writeError
+      transferred += chunk.length
+      // respect backpressure: a fast network must not buffer the whole installer in RAM
+      if (!out.write(chunk)) await once(out, 'drain')
+      if (total > 0) {
+        const elapsed = Math.max(0.001, (Date.now() - startedAt) / 1000)
+        patch({
+          phase: 'downloading',
+          transferred,
+          total,
+          percent: Math.round((transferred / total) * 1000) / 10,
+          bytesPerSecond: Math.round(transferred / elapsed)
+        })
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      out.end((err?: Error | null) => (err ? reject(err) : resolve()))
+    })
+    if (writeError) throw writeError
+  } catch (e) {
+    // an aborted download must not leave an open file handle behind
+    out.destroy()
+    throw e
+  }
 
   manualInstaller = dest
   patch({ phase: 'downloaded', percent: 100, latest })
@@ -189,10 +206,13 @@ export async function checkForUpdatesNow(): Promise<UpdaterState> {
       const release = await fetchLatestRelease()
       const latest = versionOf(release)
       const asset = setupAsset(release)
-      if (latest && asset) {
+      // the portable fallback fetches the latest release manually, so the
+      // version comparison is ours to do — otherwise every check (and the
+      // auto-download loop) reported "update available" on the current build
+      if (latest && asset && isNewerVersion(latest, app.getVersion())) {
         patch({ phase: 'available', latest, url: release.html_url, notes: release.body })
       } else {
-        patch({ phase: 'not-available' })
+        patch({ phase: 'not-available', latest })
       }
     } catch (e) {
       patch({ phase: 'error', error: e instanceof Error ? e.message : String(e) })
@@ -221,7 +241,12 @@ export async function downloadUpdateNow(): Promise<UpdaterState> {
 export async function installUpdateNow(): Promise<boolean> {
   if (isPortable()) {
     if (!manualInstaller) return false
-    await shell.openPath(manualInstaller)
+    // shell.openPath resolves with an error string ('' on success) instead of throwing
+    const error = await shell.openPath(manualInstaller)
+    if (error) {
+      patch({ phase: 'error', error })
+      return false
+    }
     app.quit()
     return true
   }

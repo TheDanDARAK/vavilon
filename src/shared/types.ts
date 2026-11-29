@@ -74,6 +74,12 @@ export interface Game {
   lastPlayedAt?: number
   addedAt: number
   achievements?: AchievementRecord[]
+  /**
+   * Timestamp of the last explicit "reset achievements" action. Runtime unlocks
+   * with an older timestamp are ignored, so a reset cannot be undone by the
+   * emulator files the launcher could not delete (e.g. a running game).
+   */
+  achievementsResetAt?: number
 }
 
 /** One suggestion from the store name search */

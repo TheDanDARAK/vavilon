@@ -51,6 +51,14 @@ describe('sanitizeGamePatch', () => {
     })
   })
 
+  it('accepts the achievements reset watermark', () => {
+    expect(sanitizeGamePatch({ achievementsResetAt: 1700000000000 })).toEqual({
+      achievementsResetAt: 1700000000000
+    })
+    expect(sanitizeGamePatch({ achievementsResetAt: -1 })).toEqual({})
+    expect(sanitizeGamePatch({ achievementsResetAt: 'nope' })).toEqual({})
+  })
+
   it('filters non-string args and malformed achievement records', () => {
     expect(
       sanitizeGamePatch({

@@ -234,7 +234,7 @@ export function AchievementsDialog({
       title: 'Сбросить достижения?',
       message:
         `— счётчик станет 0/${achievements.length}\n` +
-        '— runtime-файлы эмулятора (GSE Saves / Goldberg) будут удалены\n' +
+        '— файлы разблокировок эмулятора будут удалены\n' +
         '— игра начнёт считать достижения заново\n\n' +
         'Отменить это нельзя.',
       confirmLabel: 'Сбросить',
@@ -313,9 +313,15 @@ export function AchievementsDialog({
               Для трекинга нужен Steam-эмулятор (GBE/Goldberg) в игре и схема достижений. «Схема и
               обложка» безопасна — она не меняет файлы игры. Установку эмулятора подтверждаете вы.
             </small>
+            {!game.appId && (
+              <small>
+                Укажите Steam AppID в редакторе игры (кнопка ✎ на карточке) — без него эмулятор
+                нельзя установить, а схема достижений недоступна.
+              </small>
+            )}
             <button
               className="btn btn-primary setup-btn"
-              disabled={setupBusy}
+              disabled={setupBusy || !game.appId}
               onClick={() => void runInstall()}
             >
               {setupBusy ? 'Настраиваю…' : '🛠 Установить эмулятор (GBE)'}
@@ -411,7 +417,7 @@ export function AchievementsDialog({
           </button>
           <button
             className="btn"
-            disabled={setupBusy}
+            disabled={setupBusy || !game.appId}
             title="Установить Steam-эмулятор (GBE): замена DLL с бэкапом + схема. Антивирус может отреагировать — это ложное срабатывание"
             onClick={() => void runInstall()}
           >

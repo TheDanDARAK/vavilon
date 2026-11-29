@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { SteamSearchHit } from '../../../shared/types'
 
 /**
@@ -18,18 +18,24 @@ export function SteamSearchField({
   const [searched, setSearched] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Only the newest request may update the hit list */
+  const seq = useRef(0)
 
   const search = async (): Promise<void> => {
     if (term.trim().length < 2) return
+    const id = ++seq.current
     setBusy(true)
     setError(null)
     try {
-      setHits(await window.api.searchSteam(term))
+      const hits = await window.api.searchSteam(term)
+      if (id !== seq.current) return
+      setHits(hits)
       setSearched(true)
     } catch (e) {
+      if (id !== seq.current) return
       setError(`Ошибка сети: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
-      setBusy(false)
+      if (id === seq.current) setBusy(false)
     }
   }
 
@@ -37,6 +43,7 @@ export function SteamSearchField({
     <div className="steam-search">
       <div className="steam-search-row">
         <input
+          className="search-input"
           value={term}
           onChange={(e) => setTerm(e.target.value)}
           onKeyDown={(e) => {

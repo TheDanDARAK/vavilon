@@ -25,22 +25,18 @@ export function GameCard({
   const [showAch, setShowAch] = useState(false)
   const [showEdit, setShowEdit] = useState(false)
   const [showDetails, setShowDetails] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(true)
   const [failedCovers, setFailedCovers] = useState<Set<string>>(new Set())
-  const { confirm } = useFeedback()
+  const { confirm, toast } = useFeedback()
 
   useEffect(() => {
     let alive = true
     const apply = (value: boolean): void => {
       if (alive) setRunning(value)
     }
-    void window.api.isRunning(game.id).then(apply)
+    void window.api.isRunning(game.id).then(apply).catch(() => apply(false))
     // live updates: the badge appears right after launch and clears on exit
     const off = window.api.onGameRunningChanged((id, value) => {
       if (id === game.id) apply(value)
-    })
-    void window.api.getGeneralSettings().then((s) => {
-      if (alive) setConfirmDelete(s.confirmDelete)
     })
     return () => {
       alive = false
@@ -59,15 +55,19 @@ export function GameCard({
     .map((w: string) => w[0]?.toUpperCase() ?? '')
     .join('')
 
-  /** Local cover first (user's choice), then the internet cover, then initials */
+  /** Local cover first (user's choice), then the store cover, then the wide banner */
   const localCover = game.coverPath ? mediaUrl(game.coverPath) : undefined
   const remoteCover = game.metadata?.coverUrl
-  const coverSrc = [localCover, remoteCover].find((src) => src && !failedCovers.has(src))
+  // many games have no 600x900 library capsule — the header/hero always exists
+  const fallbackCover = game.metadata?.headerUrl ?? game.metadata?.heroUrl
+  const coverSrc = [localCover, remoteCover, fallbackCover].find(
+    (src) => src && !failedCovers.has(src)
+  )
 
   // a failed load must not block the next fallback or a refreshed cover later
   useEffect(() => {
     setFailedCovers(new Set())
-  }, [localCover, remoteCover])
+  }, [localCover, remoteCover, fallbackCover])
 
   const onCoverError = (): void => {
     if (!coverSrc) return
@@ -109,7 +109,12 @@ export function GameCard({
           <button
             className="btn btn-play btn-stop"
             title="Остановить игру"
-            onClick={() => void window.api.stopGame(game.id)}
+            onClick={async () => {
+              const stopped = await window.api.stopGame(game.id)
+              // the process may have already exited — re-sync instead of
+              // leaving a stale "запущена" badge on the card
+              if (!stopped) setRunning(await window.api.isRunning(game.id))
+            }}
           >
             ■ Остановить
           </button>
@@ -122,7 +127,12 @@ export function GameCard({
                 ? 'exe-файл не найден — укажите новый путь в редакторе игры'
                 : undefined
             }
-            onClick={() => void window.api.launchGame(game.id)}
+            onClick={async () => {
+              const started = await window.api.launchGame(game.id)
+              if (!started) {
+                toast('Не удалось запустить игру — проверьте путь к exe', 'error')
+              }
+            }}
           >
             {missing ? 'Файл не найден' : 'Играть'}
           </button>
@@ -134,22 +144,28 @@ export function GameCard({
           ✎
         </button>
         <button
-          className="icon-btn"
+          className="icon-btn danger"
           title="Удалить из библиотеки"
-          onClick={() => {
+          onClick={async () => {
             const doRemove = (): void => void window.api.removeGame(game.id)
-            if (!confirmDelete) {
+            // read the setting at click time: toggling it used to require a restart
+            let askFirst = true
+            try {
+              askFirst = (await window.api.getGeneralSettings()).confirmDelete
+            } catch {
+              // fall back to asking — the safe default
+            }
+            if (!askFirst) {
               doRemove()
               return
             }
-            void confirm({
+            const ok = await confirm({
               title: 'Удалить игру?',
               message: `«${game.name}» будет удалена из библиотеки. Файлы игры на диске останутся на месте.`,
               confirmLabel: 'Удалить',
               danger: true
-            }).then((ok) => {
-              if (ok) doRemove()
             })
+            if (ok) doRemove()
           }}
         >
           ✕

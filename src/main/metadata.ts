@@ -31,14 +31,21 @@ function normalizeName(name: string): string {
 export async function searchSteam(term: string): Promise<SteamSearchHit[]> {
   const q = term.trim()
   if (q.length < 2) return []
-  const hits = await fetchJson<Array<{ appid: number; name: string; icon?: string }>>(
+  const hits = await fetchJson<unknown>(
     `https://steamcommunity.com/actions/SearchApps/${encodeURIComponent(q)}`
   )
-  return hits.map((h) => ({
-    appId: h.appid,
-    name: h.name,
-    iconUrl: h.icon
-  }))
+  // the endpoint sometimes answers with an error object instead of a list
+  if (!Array.isArray(hits)) return []
+  return (hits as Array<{ appid?: unknown; name?: unknown; icon?: unknown }>)
+    .filter(
+      (h): h is { appid: number; name: string; icon?: string } =>
+        !!h && typeof h === 'object' && typeof h.appid === 'number' && typeof h.name === 'string'
+    )
+    .map((h) => ({
+      appId: h.appid,
+      name: h.name,
+      iconUrl: typeof h.icon === 'string' ? h.icon : undefined
+    }))
 }
 
 interface SteamAppData {

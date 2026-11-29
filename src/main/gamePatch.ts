@@ -57,7 +57,7 @@ export function sanitizeGamePatch(value: unknown): Partial<Game> {
     }
   }
 
-  for (const key of ['playtimeSeconds', 'addedAt'] as const) {
+  for (const key of ['playtimeSeconds', 'addedAt', 'achievementsResetAt'] as const) {
     if (!has(input, key)) continue
     const next = input[key]
     if (typeof next === 'number' && Number.isFinite(next) && next >= 0) out[key] = next

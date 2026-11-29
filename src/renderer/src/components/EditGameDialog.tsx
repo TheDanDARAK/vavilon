@@ -34,9 +34,14 @@ export function EditGameDialog({
   const pickExe = async (): Promise<void> => {
     const picked = await window.api.pickExe()
     if (picked) {
+      // Follow the new exe folder unless the user typed a custom working dir.
+      // A non-empty value that is just the OLD exe folder must not stick.
+      const folderOf = (file: string): string => file.replace(/[\\/][^\\/]*$/, '')
+      const oldDefault = folderOf(game.exePath).toLowerCase()
+      const typedCustom =
+        workDir.trim() !== '' && workDir.trim().toLowerCase() !== oldDefault
+      if (!typedCustom) setWorkDir(picked.suggestedWorkDir)
       setExePath(picked.exePath)
-      // refresh the working dir together with the exe unless the user typed one
-      if (!workDir.trim()) setWorkDir(picked.suggestedWorkDir)
     }
   }
 
@@ -105,19 +110,29 @@ export function EditGameDialog({
 
   const save = async (): Promise<void> => {
     setBusy(true)
-    const appIdNum = Number(appId)
-    const appIdFinal =
-      appId && Number.isInteger(appIdNum) && appIdNum > 0 ? appIdNum : undefined
-    await window.api.updateGame(game.id, {
-      name: name.trim() || game.name,
-      exePath,
-      // empty working dir → falls back to the exe folder everywhere in the main process
-      workDir: workDir.trim() || undefined,
-      args: parseArgs(args),
-      appId: appIdFinal,
-      ...(fetchedMeta && fetchedMeta.appId === appIdFinal ? { metadata: fetchedMeta } : {})
-    })
-    onClose()
+    try {
+      const appIdNum = Number(appId)
+      const appIdFinal =
+        appId && Number.isInteger(appIdNum) && appIdNum > 0 ? appIdNum : undefined
+      await window.api.updateGame(game.id, {
+        name: name.trim() || game.name,
+        exePath,
+        // empty working dir → falls back to the exe folder everywhere in the main process
+        workDir: workDir.trim() || undefined,
+        args: parseArgs(args),
+        appId: appIdFinal,
+        // choosing a Steam hit (or "Убрать") changes the preview — persist it,
+        // otherwise the record kept showing the previous local cover
+        ...(coverPath !== game.coverPath ? { coverPath } : {}),
+        ...(fetchedMeta && fetchedMeta.appId === appIdFinal ? { metadata: fetchedMeta } : {})
+      })
+      onClose()
+    } catch (e) {
+      // keep the dialog open (and usable) when saving fails
+      toast(`Не удалось сохранить: ${errorText(e)}`, 'error')
+    } finally {
+      setBusy(false)
+    }
   }
 
   return createPortal(

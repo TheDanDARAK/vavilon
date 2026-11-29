@@ -36,8 +36,9 @@ let mainWindow: BrowserWindow | null = null
  * Big Picture / gamepad mode. Enabled with `--bigpicture` so it can be added as
  * a separate application in Sunshine (remote play): the launcher starts
  * fullscreen and is driven entirely by a gamepad.
+ * Mutable: leaving the mode must also affect a window that is recreated later.
  */
-const BIG_PICTURE = process.argv.includes('--bigpicture') || process.argv.includes('--big-picture')
+let bigPicture = process.argv.includes('--bigpicture') || process.argv.includes('--big-picture')
 
 /**
  * App data lives in %APPDATA%\vavilon. One-time migration from the old
@@ -83,10 +84,10 @@ function createWindow(hidden = false): void {
     autoHideMenuBar: true,
     title: 'Vavilon',
     // Big Picture takes the whole screen so Sunshine streams a console-like UI
-    fullscreen: BIG_PICTURE,
+    fullscreen: bigPicture,
     fullscreenable: true,
     // shown on ready-to-show unless the app was started by the login item
-    show: !hidden || BIG_PICTURE,
+    show: !hidden || bigPicture,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -134,12 +135,12 @@ function createWindow(hidden = false): void {
 
   if (process.env.ELECTRON_RENDERER_URL) {
     const url = new URL(process.env.ELECTRON_RENDERER_URL)
-    if (BIG_PICTURE) url.searchParams.set('bigpicture', '1')
+    if (bigPicture) url.searchParams.set('bigpicture', '1')
     void mainWindow.loadURL(url.toString())
   } else {
     void mainWindow.loadFile(
       join(__dirname, '../renderer/index.html'),
-      BIG_PICTURE ? { query: { bigpicture: '1' } } : undefined
+      bigPicture ? { query: { bigpicture: '1' } } : undefined
     )
   }
 }
@@ -186,6 +187,7 @@ if (app.requestSingleInstanceLock()) {
     ipcMain.handle('bigpicture:exit', () => {
       const win = mainWindow
       if (!win) return false
+      bigPicture = false
       win.setFullScreen(false)
       if (process.env.ELECTRON_RENDERER_URL) {
         const url = new URL(process.env.ELECTRON_RENDERER_URL)

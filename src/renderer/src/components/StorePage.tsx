@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Game, StoreGame, WishlistEntry } from '../../../shared/types'
 import { STORE_GENRES } from '../../../shared/types'
 import { useFeedback } from '../lib/feedback'
+import { errorText } from '../lib/errors'
 import { StoreGameDialog } from './StoreGameDialog'
 
 /**
@@ -132,6 +133,9 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
   const [heroIdx, setHeroIdx] = useState(0)
   const [detailsId, setDetailsId] = useState<number | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
+  /** Term the visible results belong to, so "Показать ещё" never mixes queries */
+  const searchTermUsed = useRef('')
+  const searchSeq = useRef(0)
   const [searching, setSearching] = useState(false)
   const [searchResults, setSearchResults] = useState<StoreGame[] | null>(null)
   const [searchPage, setSearchPage] = useState(1)
@@ -159,14 +163,22 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
   /* initial key + wishlist check */
   useEffect(() => {
     let alive = true
-    void window.api.storeGetKey().then((key) => {
-      if (alive && key.trim()) setKeyReady(true)
-    })
+    const applyKey = (key: string): void => {
+      if (alive) setKeyReady(Boolean(key.trim()))
+    }
+    void window.api.storeGetKey().then(applyKey)
     void window.api.storeWishlistGet().then((list) => {
       if (alive) setWishlist(list)
     })
+    // the key can also be added/removed in the settings dialog while this page
+    // is mounted — react to it instead of showing a stale setup panel
+    const onKeyChanged = (): void => {
+      void window.api.storeGetKey().then(applyKey)
+    }
+    window.addEventListener('vavilon:store-key-changed', onKeyChanged)
     return () => {
       alive = false
+      window.removeEventListener('vavilon:store-key-changed', onKeyChanged)
     }
   }, [])
 
@@ -268,9 +280,13 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
   const search = async (): Promise<void> => {
     const q = searchTerm.trim()
     if (q.length < 2) return
+    const seq = ++searchSeq.current
+    searchTermUsed.current = q
     setSearching(true)
     try {
       const res = await window.api.storeSearch(q, 1)
+      // a newer search owns the results now
+      if (seq !== searchSeq.current) return
       if (res.ok && res.data) {
         setSearchResults(res.data.items)
         setSearchHasMore(res.data.hasMore)
@@ -281,16 +297,20 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
       }
       setSearchPage(1)
     } finally {
-      setSearching(false)
+      if (seq === searchSeq.current) setSearching(false)
     }
   }
 
   const loadMoreSearch = async (): Promise<void> => {
     if (loadingMoreSearch || !searchHasMore) return
+    const term = searchTermUsed.current
+    if (term.length < 2) return
+    const seq = searchSeq.current
     const nextPage = searchPage + 1
     setLoadingMoreSearch(true)
     try {
-      const res = await window.api.storeSearch(searchTerm.trim(), nextPage)
+      const res = await window.api.storeSearch(term, nextPage)
+      if (seq !== searchSeq.current) return
       if (res.ok && res.data) {
         setSearchResults((current) => [...(current ?? []), ...res.data!.items])
         setSearchHasMore(res.data.hasMore)
@@ -308,10 +328,14 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
 
   /** Toggles a store game in the wishlist and keeps the UI in sync */
   const toggleWishlist = async (game: StoreGame, isWished: boolean): Promise<void> => {
-    const list = isWished
-      ? await window.api.storeWishlistRemove(game.id)
-      : await window.api.storeWishlistAdd({ ...game, addedAt: Date.now() })
-    setWishlist(list)
+    try {
+      const list = isWished
+        ? await window.api.storeWishlistRemove(game.id)
+        : await window.api.storeWishlistAdd({ ...game, addedAt: Date.now() })
+      setWishlist(list)
+    } catch (e) {
+      toast(`Не удалось обновить «Желаемое»: ${errorText(e)}`, 'error')
+    }
   }
 
   /** Badge state for a catalogue card */
@@ -544,11 +568,17 @@ export function StorePage({ games }: { games: Game[] }): React.JSX.Element {
                 {searching ? '…' : 'Найти'}
               </button>
             </div>
-            {searchResults && (
+            {searchResults && searchResults.length > 0 && (
               <div className="store-grid">
                 {searchResults.map((g) => (
                   <StoreCard key={g.id} game={g} {...badges(g)} onOpen={setDetailsId} />
                 ))}
+              </div>
+            )}
+            {searchResults && searchResults.length === 0 && (
+              <div className="store-row-loading">
+                Ничего не найдено
+                {searchTermUsed.current ? ` по запросу «${searchTermUsed.current}»` : ''}.
               </div>
             )}
             {searchHasMore && (

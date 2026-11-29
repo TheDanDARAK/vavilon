@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync } from 'fs
 import { createHash } from 'crypto'
 import { readdir, stat, mkdir, copyFile, rename, writeFile, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
-import { app, dialog, ipcMain, net } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net } from 'electron'
 import SevenZip from '7z-wasm'
 import { getGames, updateGame } from '../library'
 import { installSchema, type SchemaInstallResult } from './steamSchema'
@@ -417,12 +417,18 @@ async function installDll(arch: 32 | 64, gameDir: string): Promise<string> {
  * validated before it is ever installed: real PE, matching architecture,
  * Goldberg-family signature.
  */
-export async function importCustomDll(): Promise<{ name: string; arch: 32 | 64 } | null> {
-  const result = await dialog.showOpenDialog({
+export async function importCustomDll(
+  parent?: BrowserWindow
+): Promise<{ name: string; arch: 32 | 64 } | null> {
+  const options: Electron.OpenDialogOptions = {
     title: 'Выберите свой steam_api(64).dll',
     filters: [{ name: 'Steam API DLL', extensions: ['dll'] }],
     properties: ['openFile']
-  })
+  }
+  // without the parent the dialog can open behind the launcher on Windows
+  const result = parent
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options)
   if (result.canceled || result.filePaths.length === 0) return null
 
   const file = result.filePaths[0]
@@ -433,8 +439,9 @@ export async function importCustomDll(): Promise<{ name: string; arch: 32 | 64 }
   const wantArch: 32 | 64 = name === 'steam_api64.dll' ? 64 : 32
   const machine = peMachine(file)
   if (machine !== wantArch) {
+    const actual = machine === 64 ? 'x64' : machine === 32 ? 'x86' : 'неизвестна'
     throw new Error(
-      `Архитектура файла (${machine === 64 ? 'x64' : 'x86'}) не совпадает с именем (${wantArch === 64 ? 'x64' : 'x86'})`
+      `Архитектура файла (${actual}) не совпадает с именем (${wantArch === 64 ? 'x64' : 'x86'})`
     )
   }
   if (!looksLikeEmulator(file)) {
@@ -515,16 +522,21 @@ export async function setupSchema(gameId: string): Promise<{
   if (game.appId) {
     const settingsDir = join(gameDir, 'steam_settings')
     await mkdir(settingsDir, { recursive: true })
-    const appidInSettings = join(settingsDir, 'steam_appid.txt')
-    if (!existsSync(appidInSettings)) {
-      await writeFile(appidInSettings, String(game.appId), 'utf-8')
-      appidWritten = true
+    // rewrite when the AppID changed in the editor — a stale file makes the
+    // emulator (and the achievement schema) point at the wrong game
+    const writeAppId = async (file: string): Promise<boolean> => {
+      let current = ''
+      try {
+        current = readFileSync(file, 'utf-8').trim()
+      } catch {
+        // missing file — write it below
+      }
+      if (current === String(game.appId)) return false
+      await writeFile(file, String(game.appId), 'utf-8')
+      return true
     }
-    const appidInRoot = join(gameDir, 'steam_appid.txt')
-    if (!existsSync(appidInRoot)) {
-      await writeFile(appidInRoot, String(game.appId), 'utf-8')
-      appidWritten = true
-    }
+    if (await writeAppId(join(settingsDir, 'steam_appid.txt'))) appidWritten = true
+    if (await writeAppId(join(gameDir, 'steam_appid.txt'))) appidWritten = true
   }
 
   // 2. Schema — requires an AppID; a failure (no achievements on Steam) is not fatal
@@ -579,6 +591,8 @@ export async function installEmulator(gameId: string): Promise<SetupReport> {
   }
 
   // 1. DLL
+  /** DLLs we touched — verified again after the schema step for AV quarantine */
+  const verifyDlls: string[] = []
   const existing = await findSteamApiDll(gameDir)
   if (existing) {
     const machine = peMachine(existing)
@@ -589,17 +603,27 @@ export async function installEmulator(gameId: string): Promise<SetupReport> {
       if (wanted && sameFileBytes(existing, wanted)) {
         report.dll = 'kept-emulator'
         report.dllPath = existing
+        verifyDlls.push(existing)
       } else {
-        report.dllPath = await installDll(machine ?? 64, gameDir)
+        const installed = await installDll(machine ?? 64, gameDir)
+        report.dllPath = installed
+        verifyDlls.push(installed)
         report.dll = 'replaced'
         warnings.push('обновлён эмуляторный DLL — стояла другая или устаревшая сборка')
       }
     } else {
       // real Valve Steamworks DLL — back it up and replace it
       const backup = existing + '.valve.bak'
-      if (!existsSync(backup)) await rename(existing, backup)
+      // .valve.bak must be THIS file: if the game was updated/verified by
+      // Steam after an earlier setup, an old backup is not a valid restore
+      // point. Only refresh it when the bytes actually differ.
+      if (!(existsSync(backup) && sameFileBytes(existing, backup))) {
+        await copyFile(existing, backup)
+      }
       try {
-        report.dllPath = await installDll(machine ?? 64, gameDir)
+        const installed = await installDll(machine ?? 64, gameDir)
+        report.dllPath = installed
+        verifyDlls.push(installed)
         report.dll = 'replaced'
       } catch (e) {
         // restore the original so the game stays playable
@@ -614,7 +638,9 @@ export async function installEmulator(gameId: string): Promise<SetupReport> {
     // writing both is just double antivirus bait (AW Next seeds one arch too)
     const exeArch = peMachine(game.exePath)
     if (exeArch) {
-      await installDll(exeArch, gameDir)
+      const installed = await installDll(exeArch, gameDir)
+      report.dllPath = installed
+      verifyDlls.push(installed)
       warnings.push(
         `DLL отсутствовала — установлен ${exeArch === 64 ? 'steam_api64.dll (x64)' : 'steam_api.dll (x86)'} под архитектуру игры`
       )
@@ -622,8 +648,10 @@ export async function installEmulator(gameId: string): Promise<SetupReport> {
       warnings.push(
         'steam_api DLL не найдена и архитектура exe неизвестна — установлены обе архитектуры (x86 и x64)'
       )
-      await installDll(32, gameDir)
-      await installDll(64, gameDir)
+      const x86 = await installDll(32, gameDir)
+      const x64 = await installDll(64, gameDir)
+      verifyDlls.push(x86, x64)
+      report.dllPath = x64
     }
     report.dll = 'installed'
   }
@@ -637,9 +665,11 @@ export async function installEmulator(gameId: string): Promise<SetupReport> {
   // 3. steam_interfaces.txt from the original Valve DLL (byte scan, no exe spawned)
   report.interfaces = await writeInterfacesFile(gameDir)
 
-  // final check: real-time antivirus may have quarantined the DLLs we just wrote
+  // final check: real-time antivirus may have quarantined the DLLs we just
+  // wrote. Verify the exact paths from the install — re-scanning the folder
+  // only lists files that still exist and never noticed a quarantine.
   await delay(1500)
-  for (const p of await findSteamApiDlls(gameDir)) {
+  for (const p of new Set(verifyDlls)) {
     if (!existsSync(p)) {
       throw new Error(
         `${basename(p)} исчез из папки игры после установки — антивирус его удалил (ложное срабатывание на эмулятор). Добавьте папку игры в исключения антивируса или восстановите файл из карантина, затем повторите установку`
@@ -750,8 +780,14 @@ export async function restoreSteamEmulation(
       continue
     }
     if (existsSync(backup)) {
-      await rename(backup, dll)
-      restored.push(dll)
+      try {
+        await rename(backup, dll)
+        restored.push(dll)
+      } catch {
+        warnings.push(
+          `не удалось вернуть оригинал ${basename(dll)} — возможно, игра запущена; закройте её и повторите`
+        )
+      }
     } else {
       // installed from scratch — no original to restore. Park the file next to
       // the game instead of destroying it: recoverable, and a second rollback
@@ -762,8 +798,12 @@ export async function restoreSteamEmulation(
         await rename(dll, parked)
         removed.push(`${dll} (перемещён в ${basename(parked)})`)
       } catch {
-        await rm(dll)
-        removed.push(dll)
+        try {
+          await rm(dll)
+          removed.push(dll)
+        } catch {
+          warnings.push(`не удалось удалить ${basename(dll)} — возможно, игра запущена`)
+        }
       }
     }
   }
@@ -930,22 +970,31 @@ export async function resetAchievements(
       unlockedAt: undefined,
       progress: undefined,
       maxProgress: undefined
-    }))
+    })),
+    // older runtime unlocks are ignored from now on (see watcher.poll)
+    achievementsResetAt: Date.now()
   })
 
   const files: string[] = []
   if (game.appId) {
+    const candidates = new Set<string>()
     for (const root of saveRoots()) {
       for (const name of ['achievements.json', 'achievements.ini']) {
-        const p = join(root, String(game.appId), name)
-        if (existsSync(p)) {
-          try {
-            await rm(p)
-            files.push(p)
-          } catch {
-            // locked by a running game — leave it, the library is cleared anyway
-          }
-        }
+        candidates.add(join(root, String(game.appId), name))
+      }
+    }
+    // scene emulators are read-only during tracking, but an explicit reset must
+    // clear their unlock files too — otherwise the next poll imports the old
+    // unlocks right back and the reset looks like it did nothing
+    for (const file of saveFilesForAppId(game.appId)) candidates.add(file)
+
+    for (const p of candidates) {
+      if (!existsSync(p)) continue
+      try {
+        await rm(p)
+        files.push(p)
+      } catch {
+        // locked by a running game — the reset watermark still suppresses it
       }
     }
   }
@@ -974,8 +1023,9 @@ export function registerGbeSetupIpc(): void {
     return report
   })
 
-  ipcMain.handle('gbe:pickCustomDll', async () => {
-    return importCustomDll()
+  ipcMain.handle('gbe:pickCustomDll', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) ?? undefined
+    return importCustomDll(win)
   })
 
   ipcMain.handle('gbe:clearCustomDll', async () => {

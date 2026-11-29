@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Game } from '../../../shared/types'
 import { useFeedback } from '../lib/feedback'
+import { errorText } from '../lib/errors'
 import { SteamSearchField } from './SteamSearchField'
 
 export function AddGameDialog({ onClose }: { onClose: () => void }): React.JSX.Element {
@@ -21,20 +22,27 @@ export function AddGameDialog({ onClose }: { onClose: () => void }): React.JSX.E
   const save = async (): Promise<void> => {
     if (!exePath) return
     setBusy(true)
-    const game: Partial<Game> & { exePath: string } = {
-      name: name.trim() || undefined,
-      exePath
+    try {
+      const game: Partial<Game> & { exePath: string } = {
+        name: name.trim() || undefined,
+        exePath
+      }
+      const appIdNum = Number(appId)
+      if (appId && Number.isInteger(appIdNum) && appIdNum > 0) game.appId = appIdNum
+      const result = await window.api.addGame(game)
+      if (result.duplicated) {
+        toast(`«${result.game.name}» уже есть в библиотеке`, 'warning')
+      } else if (result.game.appId) {
+        // best-effort metadata pull; the library stays usable if it fails
+        void window.api.syncGameMetadata(result.game.id)
+      }
+      onClose()
+    } catch (e) {
+      // a failed add must not leave the dialog stuck in the busy state
+      toast(`Не удалось добавить игру: ${errorText(e)}`, 'error')
+    } finally {
+      setBusy(false)
     }
-    const appIdNum = Number(appId)
-    if (appId && Number.isInteger(appIdNum) && appIdNum > 0) game.appId = appIdNum
-    const result = await window.api.addGame(game)
-    if (result.duplicated) {
-      toast(`«${result.game.name}» уже есть в библиотеке`, 'warning')
-    } else if (result.game.appId) {
-      // best-effort metadata pull; the library stays usable if it fails
-      void window.api.syncGameMetadata(result.game.id)
-    }
-    onClose()
   }
 
   return (

@@ -83,9 +83,11 @@ async function steamAppIdByName(name: string): Promise<number | null> {
   const hits = await fetchJson<Array<{ appid: number; name: string }>>(
     `https://steamcommunity.com/actions/SearchApps/${encodeURIComponent(name)}`
   )
-  if (!hits || hits.length === 0) return null
-  const exact = hits.find((h) => normalizeName(h.name) === normalizeName(name))
-  return (exact ?? hits[0]).appid
+  if (!Array.isArray(hits) || hits.length === 0) return null
+  const valid = hits.filter((h) => h && typeof h.appid === 'number' && typeof h.name === 'string')
+  if (valid.length === 0) return null
+  const exact = valid.find((h) => normalizeName(h.name) === normalizeName(name))
+  return (exact ?? valid[0]).appid
 }
 
 async function sgdbGridsByGameId(gameId: number, source: string): Promise<CoverCandidate[]> {
@@ -172,12 +174,13 @@ async function saveImageResponse(res: Response, destBase: string): Promise<strin
 }
 
 /** Removes previously cached copies of one game's cover (any format). */
-async function clearCachedCover(gameId: string): Promise<void> {
+async function clearCachedCover(gameId: string, keep?: string): Promise<void> {
   const dir = join(app.getPath('userData'), 'covers')
   if (!existsSync(dir)) return
   try {
     for (const file of await readdir(dir)) {
-      if (file.startsWith(`${gameId}.`)) await rm(join(dir, file)).catch(() => {})
+      const full = join(dir, file)
+      if (file.startsWith(`${gameId}.`) && full !== keep) await rm(full).catch(() => {})
     }
   } catch {
     // ignore
@@ -207,8 +210,6 @@ export async function resolveAndCacheCover(game: Game, force: boolean): Promise<
   }
 
   const destBase = join(app.getPath('userData'), 'covers', game.id)
-  // drop stale copies first so the new download is never blocked by an old file
-  await clearCachedCover(game.id)
 
   for (const candidate of candidates) {
     try {
@@ -218,6 +219,10 @@ export async function resolveAndCacheCover(game: Game, force: boolean): Promise<
       })
       const saved = await saveImageResponse(res, destBase)
       if (saved) {
+        // Remove stale copies only after a successful download: clearing
+        // beforehand used to destroy the existing cover when every provider
+        // failed (and the library still pointed at the deleted file).
+        await clearCachedCover(game.id, saved)
         updateGame(game.id, { coverPath: saved })
         return { ok: true, path: saved, source: candidate.source }
       }

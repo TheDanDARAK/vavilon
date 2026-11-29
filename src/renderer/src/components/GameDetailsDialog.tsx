@@ -23,6 +23,7 @@ export function GameDetailsDialog({
   const [showTrailer, setShowTrailer] = useState(false)
   const [bigShot, setBigShot] = useState<string | null>(null)
   const [torrentOpen, setTorrentOpen] = useState(false)
+  const [brokenCovers, setBrokenCovers] = useState<Set<string>>(new Set())
   const { toast } = useFeedback()
 
   // Steam descriptions are third-party HTML — render only sanitized markup
@@ -30,6 +31,15 @@ export function GameDetailsDialog({
     () => sanitizeHtml(meta?.fullDescription),
     [meta?.fullDescription]
   )
+
+  // covers: user's local copy → 600x900 capsule → header → hero (the last two
+  // always exist on the Steam CDN even when a vertical capsule does not)
+  const detailCover = [
+    game.coverPath ? mediaUrl(game.coverPath) : undefined,
+    meta?.coverUrl,
+    meta?.headerUrl,
+    meta?.heroUrl
+  ].find((src) => src && !brokenCovers.has(src))
 
   const refresh = async (): Promise<void> => {
     setBusy(true)
@@ -62,10 +72,12 @@ export function GameDetailsDialog({
         <div className="details-body">
           <div className="details-head">
             <div className="details-cover">
-              {game.coverPath ? (
-                <img src={mediaUrl(game.coverPath)} alt={game.name} />
-              ) : meta?.coverUrl ? (
-                <img src={meta.coverUrl} alt={game.name} />
+              {detailCover ? (
+                <img
+                  src={detailCover}
+                  alt={game.name}
+                  onError={() => setBrokenCovers((current) => new Set(current).add(detailCover))}
+                />
               ) : (
                 <div className="cover-fallback">{game.name.slice(0, 2).toUpperCase()}</div>
               )}
@@ -101,7 +113,15 @@ export function GameDetailsDialog({
                 </div>
               )}
               <div className="details-actions">
-                <button className="btn btn-play" onClick={() => void window.api.launchGame(game.id)}>
+                <button
+                  className="btn btn-play"
+                  onClick={async () => {
+                    const started = await window.api.launchGame(game.id)
+                    if (!started) {
+                      toast('Не удалось запустить игру — проверьте путь к exe', 'error')
+                    }
+                  }}
+                >
                   Играть
                 </button>
                 <button className="btn" disabled={busy} onClick={() => void refresh()}>

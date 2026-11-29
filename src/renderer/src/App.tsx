@@ -28,22 +28,31 @@ export default function App(): React.JSX.Element {
   const [sortKey, setSortKey] = useState<SortKey>(loadSortKey)
   const [query, setQuery] = useState('')
   const [dragOver, setDragOver] = useState(false)
-  const [unlockToast, setUnlockToast] = useState<AchievementUnlockEvent | null>(null)
+  /** Queue instead of a single slot: several unlocks can arrive in one poll */
+  const [unlockQueue, setUnlockQueue] = useState<AchievementUnlockEvent[]>([])
   const { toast, show, confirm } = useFeedback()
 
   const refresh = useCallback(async () => {
-    const [nextGames, missingIds] = await Promise.all([
-      window.api.getGames(),
-      window.api.getMissingGames()
-    ])
-    setGames(nextGames)
-    setMissingGames(new Set(missingIds))
-  }, [])
+    try {
+      const [nextGames, missingIds] = await Promise.all([
+        window.api.getGames(),
+        window.api.getMissingGames()
+      ])
+      setGames(nextGames)
+      setMissingGames(new Set(missingIds))
+    } catch (e) {
+      // a failed refresh must never leave an unhandled rejection behind
+      toast(`Не удалось обновить библиотеку: ${errorText(e)}`, 'error')
+    }
+  }, [toast])
 
   useEffect(() => {
     void refresh()
     const offChanged = window.api.onGamesChanged(refresh)
-    const offUnlock = window.api.onAchievementUnlocked((event) => setUnlockToast(event))
+    const offUnlock = window.api.onAchievementUnlocked((event) => {
+      // keep the newest five; each toast is shown for its full duration
+      setUnlockQueue((queue) => [...queue, event].slice(-5))
+    })
     return () => {
       offChanged()
       offUnlock()
@@ -72,10 +81,19 @@ export default function App(): React.JSX.Element {
     if (view !== 'library') return
     setDragOver(false)
     for (const file of Array.from(event.dataTransfer.files)) {
-      const path = window.api.pathForFile(file)
+      let path: string
+      try {
+        path = window.api.pathForFile(file)
+      } catch {
+        continue
+      }
       if (!path || !path.toLowerCase().endsWith('.exe')) continue
-      const result = await window.api.addGame({ exePath: path })
-      if (result.duplicated) toast(`«${result.game.name}» уже есть в библиотеке`, 'warning')
+      try {
+        const result = await window.api.addGame({ exePath: path })
+        if (result.duplicated) toast(`«${result.game.name}» уже есть в библиотеке`, 'warning')
+      } catch (e) {
+        toast(`Не удалось добавить «${file.name}»: ${errorText(e)}`, 'error')
+      }
     }
   }
 
@@ -146,11 +164,16 @@ export default function App(): React.JSX.Element {
           </div>
         )}
         <div className="section">
-          <div className="section-title">Профиль</div>          <button
+          <div className="section-title">Профиль</div>
+          <button
             className="chip"
             onClick={async () => {
-              const path = await window.api.exportProfile()
-              if (path) toast(`Профиль сохранён: ${path}`, 'success')
+              try {
+                const path = await window.api.exportProfile()
+                if (path) toast(`Профиль сохранён: ${path}`, 'success')
+              } catch (e) {
+                void show({ title: 'Ошибка экспорта', message: errorText(e), tone: 'error' })
+              }
             }}
           >
             Экспорт
@@ -251,10 +274,10 @@ export default function App(): React.JSX.Element {
       )}
 
       {showAdd && <AddGameDialog onClose={() => setShowAdd(false)} />}
-      {unlockToast && (
+      {unlockQueue.length > 0 && (
         <UnlockToast
-          event={unlockToast}
-          onDone={() => setUnlockToast(null)}
+          event={unlockQueue[0]}
+          onDone={() => setUnlockQueue((queue) => queue.slice(1))}
         />
       )}
       <UpdateBanner />

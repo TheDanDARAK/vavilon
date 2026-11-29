@@ -1,4 +1,5 @@
 import { Notification, BrowserWindow, ipcMain } from 'electron'
+import { dirname } from 'path'
 import type { AchievementRecord, Game } from '../../shared/types'
 import { getGames, updateGames, broadcastChange } from '../library'
 import { readRuntimeAchievementsForAppId, type RuntimeAchEntry } from './emuSaves'
@@ -27,7 +28,8 @@ function pollInterval(): number {
 const schemaCache = new Map<string, { gameDir: string; schema: GameSchema | null }>()
 
 function schemaFor(game: Game): GameSchema | null {
-  const gameDir = game.workDir ?? ''
+  // an empty workDir (cleared in the editor) falls back to the exe folder
+  const gameDir = game.workDir || dirname(game.exePath)
   const cached = schemaCache.get(game.id)
   if (cached && cached.gameDir === gameDir) return cached.schema
   const schema = gameDir ? loadSchema(gameDir) : null
@@ -64,7 +66,7 @@ function notifyUnlock(game: Game, record: AchievementRecord): void {
   // In-app toast when the launcher is visible; OS notification otherwise
   if (win && !win.isMinimized() && win.isFocused()) {
     if (ach.toasts) win.webContents.send('achievements:unlocked', payload)
-  } else if (ach.notifications) {
+  } else if (ach.notifications && Notification.isSupported()) {
     const notification = new Notification({
       title: '🏆 Достижение разблокировано',
       body: `${game.name} — ${payload.name}`,
@@ -128,6 +130,15 @@ function poll(): boolean {
       const prev = stored.get(key)
       const prevUnlockedAt = prev?.unlockedAt ?? 0
       const entryUnlockedAt = entry.earned && entry.earnedTime > 0 ? entry.earnedTime * 1000 : 0
+      // "Сбросить достижения" cleared the library; older runtime unlocks must
+      // not be imported back (files that could not be deleted, e.g. game running)
+      if (
+        game.achievementsResetAt &&
+        entryUnlockedAt > 0 &&
+        entryUnlockedAt <= game.achievementsResetAt
+      ) {
+        continue
+      }
       const progressChanged =
         (entry.progress !== undefined || entry.maxProgress !== undefined) &&
         (prev?.progress !== entry.progress || prev?.maxProgress !== entry.maxProgress)
@@ -156,11 +167,16 @@ function poll(): boolean {
     }
 
     if (updated) {
-      // preserve schema order when a schema is available
+      // preserve schema order when a schema is available, but never drop
+      // records the current schema does not know about (imported profiles,
+      // renamed APIs, achievements from an older game version)
       const ordered = schema
-        ? schema.achievements
-            .map((a) => stored.get(a.name.toLowerCase()))
-            .filter((r): r is AchievementRecord => r !== undefined)
+        ? [
+            ...schema.achievements
+              .map((a) => stored.get(a.name.toLowerCase()))
+              .filter((r): r is AchievementRecord => r !== undefined),
+            ...Array.from(stored.values()).filter((r) => !schemaByName.has(r.api.toLowerCase()))
+          ]
         : Array.from(stored.values())
       updates.push({ id: game.id, patch: { achievements: ordered } })
       for (const record of newUnlocks) unlocks.push({ game, record })
@@ -175,12 +191,22 @@ function poll(): boolean {
   return changed
 }
 
+/** Runs one poll pass and never lets a filesystem error kill the app/timer. */
+function safePoll(): boolean {
+  try {
+    return poll()
+  } catch (e) {
+    console.error('Vavilon: achievement poll failed', e)
+    return false
+  }
+}
+
 export function startAchievementWatcher(): void {
   if (timer) return
   initialSync = true
-  poll()
+  safePoll()
   initialSync = false
-  timer = setInterval(poll, pollInterval())
+  timer = setInterval(safePoll, pollInterval())
 }
 
 /** Restarts the polling loop (after the interval setting was changed). */
@@ -199,7 +225,7 @@ export function stopAchievementWatcher(): void {
 /** Manual one-shot rescan without notifications. */
 export function syncNowSilently(): boolean {
   initialSync = true
-  const changed = poll()
+  const changed = safePoll()
   initialSync = false
   if (changed) broadcastChange()
   return changed

@@ -29,6 +29,7 @@ export function normalizeImported(inc: Game): Game {
     playtimeSeconds: positiveNumber(inc.playtimeSeconds),
     lastPlayedAt: positiveNumber(inc.lastPlayedAt) || undefined,
     addedAt: positiveNumber(inc.addedAt, Date.now()),
+    achievementsResetAt: positiveNumber(inc.achievementsResetAt) || undefined,
     achievements: Array.isArray(inc.achievements) ? inc.achievements : []
   }
 }
@@ -99,6 +100,12 @@ export function mergeGames(
         Math.max(positiveNumber(match.lastPlayedAt), positiveNumber(inc.lastPlayedAt)) || undefined,
       appId: match.appId ?? inc.appId,
       coverPath: match.coverPath ?? inc.coverPath,
+      // the later reset watermark wins, so merging never resurrects cleared progress
+      achievementsResetAt:
+        Math.max(
+          positiveNumber(match.achievementsResetAt),
+          positiveNumber(inc.achievementsResetAt)
+        ) || undefined,
       // internet metadata is URL/text only — keep it across export/import
       metadata: match.metadata ?? inc.metadata
     }

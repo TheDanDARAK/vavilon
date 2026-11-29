@@ -87,6 +87,18 @@ describe('mergeGames', () => {
     expect(result.games[0].metadata).toEqual({ appId: 7, shortDescription: 'from profile' })
   })
 
+  it('keeps the newest achievements-reset watermark across a merge', () => {
+    const base = game({ achievementsResetAt: 500 })
+    const incoming = game({ achievementsResetAt: 900 })
+
+    const result = mergeGames([base], [incoming])
+    expect(result.games[0].achievementsResetAt).toBe(900)
+
+    // and an older profile must not roll the watermark back
+    expect(mergeGames([game({ achievementsResetAt: 900 })], [game({ achievementsResetAt: 100 })])
+      .games[0].achievementsResetAt).toBe(900)
+  })
+
   it('skips malformed records and deduplicates repeated entries', () => {
     const result = mergeGames(
       [],

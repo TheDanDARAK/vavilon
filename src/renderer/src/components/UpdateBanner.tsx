@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { UpdaterState } from '../../../shared/types'
+import { useEffect, useRef, useState } from 'react'
+import type { UpdaterPhase, UpdaterState } from '../../../shared/types'
 
 /**
  * Floating notification for over-the-air updates. Appears as soon as a newer
@@ -9,21 +9,43 @@ import type { UpdaterState } from '../../../shared/types'
 export function UpdateBanner(): React.JSX.Element | null {
   const [state, setState] = useState<UpdaterState | null>(null)
   const [hidden, setHidden] = useState(false)
+  const lastPhase = useRef<UpdaterPhase | null>(null)
 
   useEffect(() => {
-    void window.api.getUpdaterState().then(setState)
+    void window.api.getUpdaterState().then(
+      (initial) => {
+        lastPhase.current = initial.phase
+        setState(initial)
+      },
+      () => undefined
+    )
     return window.api.onUpdaterState((next) => {
       setState(next)
-      // a fresh update state should always resurface the banner
-      if (next.phase !== 'idle' && next.phase !== 'not-available') setHidden(false)
+      // progress ticks must not undo a user's "hide"; only a transition to a
+      // fresh actionable phase resurfaces the banner
+      const actionable = next.phase === 'available' || next.phase === 'downloaded'
+      if (actionable && next.phase !== lastPhase.current) setHidden(false)
+      lastPhase.current = next.phase
     })
   }, [])
 
-  if (!state || hidden) return null
-  const { phase } = state
-  if (phase === 'idle' || phase === 'checking' || phase === 'not-available' || phase === 'error') {
-    return null
-  }
+  const phase = state?.phase
+  const visible =
+    !!state &&
+    !hidden &&
+    phase !== 'idle' &&
+    phase !== 'checking' &&
+    phase !== 'not-available' &&
+    phase !== 'error'
+
+  // the banner owns the bottom-right corner while it is shown; lift the
+  // feedback toasts above it instead of letting them cover its buttons
+  useEffect(() => {
+    document.body.classList.toggle('has-update-banner', visible)
+    return () => document.body.classList.remove('has-update-banner')
+  }, [visible])
+
+  if (!state || !visible) return null
 
   return (
     <div className={`update-banner phase-${phase}`}>

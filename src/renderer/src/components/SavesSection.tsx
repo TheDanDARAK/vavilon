@@ -16,8 +16,16 @@ export function SavesSection(): React.JSX.Element {
   }, [])
 
   const patch = async (part: Partial<SavesSettings>): Promise<void> => {
-    const next = await window.api.setSavesSettings(part)
-    setSettings(next)
+    try {
+      const next = await window.api.setSavesSettings(part)
+      setSettings(next)
+    } catch (e) {
+      await show({
+        title: 'Не удалось сохранить настройку',
+        message: errorText(e),
+        tone: 'error'
+      })
+    }
   }
 
   if (!settings) return <div className="section" />
@@ -37,8 +45,12 @@ export function SavesSection(): React.JSX.Element {
         className="chip"
         title={settings.ludusaviPath || 'не найден'}
         onClick={async () => {
-          const path = await window.api.pickLudusaviExe()
-          if (path) await patch({ ludusaviPath: path })
+          try {
+            const path = await window.api.pickLudusaviExe()
+            if (path) await patch({ ludusaviPath: path })
+          } catch (e) {
+            await show({ title: 'Ошибка', message: errorText(e), tone: 'error' })
+          }
         }}
       >
         ludusavi.exe: {settings.ludusaviPath ? 'найден ✓' : 'указать…'}
@@ -47,8 +59,12 @@ export function SavesSection(): React.JSX.Element {
         className="chip"
         title={settings.backupPath || 'не выбрана'}
         onClick={async () => {
-          const path = await window.api.pickBackupDir()
-          if (path) await patch({ backupPath: path })
+          try {
+            const path = await window.api.pickBackupDir()
+            if (path) await patch({ backupPath: path })
+          } catch (e) {
+            await show({ title: 'Ошибка', message: errorText(e), tone: 'error' })
+          }
         }}
       >
         Папка бэкапов: {settings.backupPath ? 'выбрана ✓' : 'выбрать…'}
